@@ -132,36 +132,68 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
             self._raise_provider_exception(exc)
 
         try:
-            response_body = response["body"].read()
-            response_data = json.loads(response_body)
+            response_stream = response["body"]
 
-            embedding_values = response_data["embedding"]
+            try:
+                response_body = response_stream.read()
+                response_data = json.loads(response_body)
 
-            if not isinstance(embedding_values, list):
-                raise ValueError("Embedding must be a list")
+                embedding_values = response_data["embedding"]
 
-            if len(embedding_values) != self.settings.dimensions:
-                raise EmbeddingDimensionError(
-                    "Generated embedding dimensions do not match "
-                    f"configuration: expected {self.settings.dimensions}, "
-                    f"received {len(embedding_values)}"
+                if not isinstance(embedding_values, list):
+                    raise ValueError("Embedding must be a list")
+
+                if len(embedding_values) != self.settings.dimensions:
+                    raise EmbeddingDimensionError(
+                        "Generated embedding dimensions do not match "
+                        f"configuration: expected "
+                        f"{self.settings.dimensions}, "
+                        f"received {len(embedding_values)}"
+                    )
+
+                vector = EmbeddingVector(
+                    values=embedding_values,
+                    dimensions=self.settings.dimensions,
+                    model_id=self.settings.model_id,
+                    provider="aws_bedrock",
+                    normalized=normalize,
                 )
 
-            vector = EmbeddingVector(
-                values=embedding_values,
-                dimensions=self.settings.dimensions,
-                model_id=self.settings.model_id,
-                provider="aws_bedrock",
-                normalized=normalize,
-            )
+                input_token_count = response_data.get(
+                    "inputTextTokenCount"
+                )
+
+                if input_token_count is not None:
+                    if (
+                        type(input_token_count) is not int
+                        or input_token_count < 0
+                    ):
+                        raise EmbeddingResponseError(
+                            "AWS Bedrock returned an invalid "
+                            "input token count"
+                        )
+
+            finally:
+                close_method = getattr(
+                    response_stream,
+                    "close",
+                    None,
+                )
+
+                if callable(close_method):
+                    close_method()
 
         except EmbeddingDimensionError:
+            raise
+
+        except EmbeddingResponseError:
             raise
 
         except Exception as exc:
             raise EmbeddingResponseError(
                 "AWS Bedrock returned an invalid embedding response"
             ) from exc
+
 
 
         duration_ms = round(
