@@ -12,7 +12,7 @@ class EmbeddingRequest(BaseModel):
 
     text: str = Field(min_length=1)
     input_type: Literal["document", "query"] = "document"
-    normalize: bool = True
+    normalize: bool | None = None
 
     @field_validator("text")
     @classmethod
