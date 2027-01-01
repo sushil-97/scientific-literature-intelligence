@@ -93,7 +93,6 @@ def set_response(mock_client, response):
         )
     }
 
-
 # Provider initialization tests
 
 
@@ -1251,3 +1250,158 @@ def test_provider_recovers_after_invalid_token_count(
     assert result.vector.dimensions == 256
     assert mock_client.invoke_model.call_count == 2
     assert provider.health_check() is True
+
+
+# AWS response stream cleanup regression tests
+
+
+def test_response_stream_closed_after_successful_embedding(
+    provider,
+    mock_client,
+):
+    """Verify response stream closes after successful processing."""
+
+    response_stream = BytesIO(
+        json.dumps(
+            {
+                "embedding": [0.0625] * 256,
+                "inputTextTokenCount": 12,
+            }
+        ).encode("utf-8")
+    )
+
+    mock_client.invoke_model.return_value = {
+        "body": response_stream,
+    }
+
+    result = provider.embed(
+        EmbeddingRequest(text="Scientific research")
+    )
+
+    assert result.vector.dimensions == 256
+    assert response_stream.closed is True
+
+
+def test_response_stream_closed_after_invalid_json(
+    provider,
+    mock_client,
+):
+    """Verify stream closes when JSON parsing fails."""
+
+    response_stream = BytesIO(b"invalid-json")
+
+    mock_client.invoke_model.return_value = {
+        "body": response_stream,
+    }
+
+    with pytest.raises(EmbeddingResponseError):
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert response_stream.closed is True
+
+
+def test_response_stream_closed_after_dimension_error(
+    provider,
+    mock_client,
+):
+    """Verify stream closes when dimensions are incorrect."""
+
+    response_stream = BytesIO(
+        json.dumps(
+            {"embedding": [0.1] * 128}
+        ).encode("utf-8")
+    )
+
+    mock_client.invoke_model.return_value = {
+        "body": response_stream,
+    }
+
+    with pytest.raises(EmbeddingDimensionError):
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert response_stream.closed is True
+
+
+def test_response_stream_closed_after_token_validation_error(
+    provider,
+    mock_client,
+):
+    """Verify stream closes when token metadata is invalid."""
+
+    response_stream = BytesIO(
+        json.dumps(
+            {
+                "embedding": [0.0625] * 256,
+                "inputTextTokenCount": -10,
+            }
+        ).encode("utf-8")
+    )
+
+    mock_client.invoke_model.return_value = {
+        "body": response_stream,
+    }
+
+    with pytest.raises(EmbeddingResponseError):
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert response_stream.closed is True
+
+
+def test_response_stream_without_close_method(
+    provider,
+    mock_client,
+):
+    """Verify streams without close methods are handled safely."""
+
+    class ReadOnlyStream:
+        def read(self):
+            return json.dumps(
+                {
+                    "embedding": [0.0625] * 256,
+                    "inputTextTokenCount": 12,
+                }
+            ).encode("utf-8")
+
+    mock_client.invoke_model.return_value = {
+        "body": ReadOnlyStream(),
+    }
+
+    result = provider.embed(
+        EmbeddingRequest(text="Scientific research")
+    )
+
+    assert result.vector.dimensions == 256
+
+
+def test_response_stream_close_failure(
+    provider,
+    mock_client,
+):
+    """Verify stream cleanup failures become response errors."""
+
+    class FailingCloseStream:
+        def read(self):
+            return json.dumps(
+                {
+                    "embedding": [0.0625] * 256,
+                    "inputTextTokenCount": 12,
+                }
+            ).encode("utf-8")
+
+        def close(self):
+            raise RuntimeError("Stream cleanup failed")
+
+    mock_client.invoke_model.return_value = {
+        "body": FailingCloseStream(),
+    }
+
+    with pytest.raises(EmbeddingResponseError):
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
