@@ -89,14 +89,14 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
             raise EmbeddingProviderError(
                 "Embedding provider is closed"
             )
-        self._ensure_open()
         
     def embed(
         self,
         request: EmbeddingRequest,
     ) -> EmbeddingResult:
         """Generate one embedding through Amazon Titan."""
-
+        
+        self._ensure_open()
         start_time = perf_counter()
 
         text = request.text
@@ -239,14 +239,13 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
         )
 
         return result
-        self._ensure_open()
         
     def embed_batch(
         self,
         requests: list[EmbeddingRequest],
     ) -> list[EmbeddingResult]:
         """Generate embeddings for multiple text inputs."""
-
+        self._ensure_open()
         results: list[EmbeddingResult] = []
 
         for start in range(
