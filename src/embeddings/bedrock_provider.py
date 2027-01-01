@@ -169,7 +169,19 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
             2,
         )
 
-        input_token_count = response_data.get("inputTextTokenCount")
+        input_token_count = response_data.get(
+            "inputTextTokenCount"
+        )
+
+        if input_token_count is not None:
+            if (
+                type(input_token_count) is not int
+                or input_token_count < 0
+            ):
+                raise EmbeddingResponseError(
+                    "AWS Bedrock returned an invalid input token count"
+                )
+
 
         result = EmbeddingResult(
             vector=vector,
