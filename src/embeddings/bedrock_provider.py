@@ -22,9 +22,9 @@ from src.embeddings.exceptions import (
     EmbeddingInputError,
     EmbeddingInputSizeError,
     EmbeddingProviderError,
+    EmbeddingRateLimitError,
     EmbeddingResponseError,
     EmbeddingTimeoutError,
-    EmbeddingRateLimitError,
 )
 from src.embeddings.models import (
     EmbeddingRequest,
