@@ -57,7 +57,7 @@ def test_embedding_request_defaults():
 
     assert request.text == "Scientific research"
     assert request.input_type == "document"
-    assert request.normalize is True
+    assert request.normalize is None
 
 
 @pytest.mark.parametrize("input_type", ["document", "query"])
