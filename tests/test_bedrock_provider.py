@@ -221,7 +221,7 @@ def test_aws_default_credentials_selection(settings):
 
 def test_aws_client_initialization_failure(settings):
     with patch(
-        "boto3.client",
+        "boto3.Session",
         side_effect=RuntimeError("Client initialization failed"),
     ):
         with pytest.raises(
