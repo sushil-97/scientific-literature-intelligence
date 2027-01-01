@@ -72,6 +72,19 @@ class EmbeddingSettings(BaseSettings):
         le=300,
     )
 
+    @field_validator("dimensions", mode="before")
+    @classmethod
+    def parse_dimensions(cls, value: object) -> object:
+        """Convert supported string dimensions into integers."""
+
+        if isinstance(value, str):
+            cleaned = value.strip()
+
+            if cleaned in {"256", "512", "1024"}:
+                return int(cleaned)
+
+        return value
+        
     @field_validator("model_id")
     @classmethod
     def validate_model_id(cls, value: str) -> str:
