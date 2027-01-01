@@ -1371,3 +1371,118 @@ def test_response_stream_close_failure(
         provider.embed(
             EmbeddingRequest(text="Scientific research")
         )
+# Bedrock provider lifecycle regression tests
+
+
+def test_provider_initializes_open(provider):
+    """Verify a newly created provider is open."""
+
+    assert provider._closed is False
+    assert provider.health_check() is True
+
+
+def test_provider_close_marks_provider_closed(
+    provider,
+    mock_client,
+):
+    """Verify closing changes provider state."""
+
+    provider.close()
+
+    assert provider._closed is True
+    assert provider.health_check() is False
+    mock_client.close.assert_called_once()
+
+
+def test_provider_close_is_idempotent(
+    provider,
+    mock_client,
+):
+    """Verify repeated closure does not repeat cleanup."""
+
+    provider.close()
+    provider.close()
+    provider.close()
+
+    mock_client.close.assert_called_once()
+    assert provider._closed is True
+
+
+def test_embedding_rejected_after_close(provider):
+    """Prevent embedding operations after closure."""
+
+    provider.close()
+
+    with pytest.raises(
+        EmbeddingProviderError,
+        match="Embedding provider is closed",
+    ):
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+
+def test_batch_embedding_rejected_after_close(provider):
+    """Prevent batch operations after closure."""
+
+    provider.close()
+
+    with pytest.raises(
+        EmbeddingProviderError,
+        match="Embedding provider is closed",
+    ):
+        provider.embed_batch(
+            [EmbeddingRequest(text="Scientific research")]
+        )
+
+
+def test_health_check_false_without_client(provider):
+    """Verify missing client is not considered operational."""
+
+    provider.client = None
+
+    assert provider.health_check() is False
+
+
+def test_health_check_false_without_invoke_method(settings):
+    """Verify clients without invocation support are rejected."""
+
+    provider = BedrockEmbeddingProvider(
+        settings=settings,
+        client=object(),
+    )
+
+    assert provider.health_check() is False
+
+
+def test_close_without_client_close_method(settings):
+    """Verify cleanup works without an exposed close method."""
+
+    provider = BedrockEmbeddingProvider(
+        settings=settings,
+        client=object(),
+    )
+
+    assert provider.close() is None
+    assert provider._closed is True
+    assert provider.health_check() is False
+
+
+def test_provider_close_failure_preserves_closed_state(
+    provider,
+    mock_client,
+):
+    """Verify closed state remains set when cleanup fails."""
+
+    mock_client.close.side_effect = RuntimeError(
+        "Unable to close AWS client"
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="Unable to close AWS client",
+    ):
+        provider.close()
+
+    assert provider._closed is True
+    assert provider.health_check() is False
