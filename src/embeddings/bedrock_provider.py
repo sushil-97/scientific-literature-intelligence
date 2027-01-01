@@ -5,7 +5,7 @@ from time import perf_counter
 from typing import Any
 
 from botocore.config import Config
-
+from src.config import get_settings
 from src.embeddings.base import BaseEmbeddingProvider
 from src.embeddings.config import EmbeddingSettings
 from src.embeddings.exceptions import (
@@ -41,7 +41,14 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
             try:
                 import boto3
 
-                self.client = boto3.client(
+                aws_settings = get_settings()
+
+                session = boto3.Session(
+                    profile_name=aws_settings.aws_profile,
+                    region_name=aws_settings.aws_region,
+                )
+
+                self.client = session.client(
                     "bedrock-runtime",
                     config=Config(
                         connect_timeout=(
@@ -61,6 +68,7 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
                 raise EmbeddingProviderError(
                     "Unable to initialize AWS Bedrock client"
                 ) from exc
+
         else:
             self.client = client
 
