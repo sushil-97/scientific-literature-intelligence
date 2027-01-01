@@ -5,7 +5,14 @@ from io import BytesIO
 from unittest.mock import MagicMock, patch
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import (
+    ClientError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    NoCredentialsError,
+    PartialCredentialsError,
+    ReadTimeoutError,
+)
 
 from src.embeddings.bedrock_provider import BedrockEmbeddingProvider
 from src.embeddings.config import EmbeddingSettings
@@ -968,3 +975,159 @@ def test_normalization_override_does_not_modify_defaults(
 
     assert payloads[0]["normalize"] is False
     assert payloads[1]["normalize"] is True
+
+# AWS network exception regression tests
+
+
+@pytest.mark.parametrize(
+    "aws_error,expected_exception",
+    [
+        (
+            NoCredentialsError(),
+            EmbeddingAuthenticationError,
+        ),
+        (
+            PartialCredentialsError(
+                provider="env",
+                cred_var="AWS_SECRET_ACCESS_KEY",
+            ),
+            EmbeddingAuthenticationError,
+        ),
+        (
+            ConnectTimeoutError(
+                endpoint_url="https://bedrock.example.com"
+            ),
+            EmbeddingTimeoutError,
+        ),
+        (
+            ReadTimeoutError(
+                endpoint_url="https://bedrock.example.com"
+            ),
+            EmbeddingTimeoutError,
+        ),
+        (
+            EndpointConnectionError(
+                endpoint_url="https://bedrock.example.com"
+            ),
+            EmbeddingProviderError,
+        ),
+    ],
+)
+def test_aws_network_exception_translation(
+    provider,
+    mock_client,
+    aws_error,
+    expected_exception,
+):
+    """Verify AWS network failures are correctly classified."""
+
+    mock_client.invoke_model.side_effect = aws_error
+
+    with pytest.raises(expected_exception) as exc_info:
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert type(exc_info.value) is expected_exception
+    assert exc_info.value.__cause__ is aws_error
+    mock_client.invoke_model.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "error_code",
+    [
+        "ExpiredTokenException",
+        "ExpiredToken",
+        "InvalidClientTokenId",
+    ],
+)
+def test_expired_or_invalid_aws_credentials(
+    provider,
+    mock_client,
+    error_code,
+):
+    """Verify expired and invalid credentials are classified."""
+
+    aws_error = ClientError(
+        {
+            "Error": {
+                "Code": error_code,
+                "Message": "Invalid or expired credentials",
+            }
+        },
+        "InvokeModel",
+    )
+
+    mock_client.invoke_model.side_effect = aws_error
+
+    with pytest.raises(
+        EmbeddingAuthenticationError
+    ) as exc_info:
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert exc_info.value.__cause__ is aws_error
+    assert (
+        exc_info.value.error_code
+        == "EMBEDDING_AUTHENTICATION_ERROR"
+    )
+
+
+def test_bedrock_validation_exception(
+    provider,
+    mock_client,
+):
+    """Verify invalid Bedrock requests become input errors."""
+
+    aws_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "Invalid model input",
+            }
+        },
+        "InvokeModel",
+    )
+
+    mock_client.invoke_model.side_effect = aws_error
+
+    with pytest.raises(EmbeddingInputError) as exc_info:
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert type(exc_info.value) is EmbeddingInputError
+    assert exc_info.value.__cause__ is aws_error
+    assert (
+        exc_info.value.error_code
+        == "EMBEDDING_INPUT_ERROR"
+    )
+
+
+def test_provider_recovers_after_network_failure(
+    provider,
+    mock_client,
+):
+    """Verify a failed request does not corrupt the provider."""
+
+    original_side_effect = mock_client.invoke_model.side_effect
+
+    mock_client.invoke_model.side_effect = ReadTimeoutError(
+        endpoint_url="https://bedrock.example.com"
+    )
+
+    with pytest.raises(EmbeddingTimeoutError):
+        provider.embed(
+            EmbeddingRequest(text="First scientific paper")
+        )
+
+    mock_client.invoke_model.side_effect = original_side_effect
+
+    result = provider.embed(
+        EmbeddingRequest(text="Second scientific paper")
+    )
+
+    assert result.vector.dimensions == provider.settings.dimensions
+    assert provider.health_check() is True
+    assert mock_client.invoke_model.call_count == 2
