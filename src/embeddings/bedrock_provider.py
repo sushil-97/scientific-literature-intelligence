@@ -80,7 +80,17 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
 
         else:
             self.client = client
+            self._closed = False
 
+    def _ensure_open(self) -> None:
+        """Prevent operations after provider closure."""
+
+        if self._closed:
+            raise EmbeddingProviderError(
+                "Embedding provider is closed"
+            )
+        self._ensure_open()
+        
     def embed(
         self,
         request: EmbeddingRequest,
@@ -229,7 +239,8 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
         )
 
         return result
-
+        self._ensure_open()
+        
     def embed_batch(
         self,
         requests: list[EmbeddingRequest],
@@ -253,14 +264,28 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
         return results
 
     def health_check(self) -> bool:
-        """Check whether the Bedrock client is initialized."""
+        """Check whether the embedding provider is operational."""
 
-        return self.client is not None
+        if self._closed or self.client is None:
+            return False
+
+        return callable(
+            getattr(self.client, "invoke_model", None)
+        )
 
     def close(self) -> None:
-        """Release the underlying AWS client."""
+        """Release provider resources safely and idempotently."""
 
-        close_method = getattr(self.client, "close", None)
+        if self._closed:
+            return
+
+        self._closed = True
+
+        close_method = getattr(
+            self.client,
+            "close",
+            None,
+        )
 
         if callable(close_method):
             close_method()
