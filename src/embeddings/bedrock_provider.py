@@ -5,6 +5,7 @@ from time import perf_counter
 from typing import Any
 
 from botocore.config import Config
+
 from src.config import get_settings
 from src.embeddings.base import BaseEmbeddingProvider
 from src.embeddings.config import EmbeddingSettings
