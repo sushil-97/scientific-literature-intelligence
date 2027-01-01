@@ -1,0 +1,631 @@
+"""Automated tests for the Amazon Bedrock embedding provider."""
+
+import json
+from io import BytesIO
+from unittest.mock import MagicMock, patch
+
+import pytest
+from botocore.exceptions import ClientError
+
+from src.embeddings.bedrock_provider import BedrockEmbeddingProvider
+from src.embeddings.config import EmbeddingSettings
+from src.embeddings.exceptions import (
+    EmbeddingAuthenticationError,
+    EmbeddingInputError,
+    EmbeddingInputSizeError,
+    EmbeddingProviderError,
+    EmbeddingRateLimitError,
+    EmbeddingResponseError,
+    EmbeddingTimeoutError,
+)
+from src.embeddings.models import (
+    EmbeddingRequest,
+    EmbeddingResult,
+)
+
+
+@pytest.fixture
+def settings():
+    """Create controlled embedding configuration."""
+
+    return EmbeddingSettings(
+        _env_file=None,
+        provider="bedrock",
+        model_id="amazon.titan-embed-text-v2:0",
+        dimensions=256,
+        normalize=True,
+        batch_size=2,
+        max_input_characters=1000,
+        connect_timeout_seconds=10,
+        read_timeout_seconds=60,
+    )
+
+
+@pytest.fixture
+def mock_client():
+    """Create a mocked AWS Bedrock runtime client."""
+
+    client = MagicMock()
+
+    def invoke_model(**kwargs):
+        response = {
+            "embedding": [0.0625] * 256,
+            "inputTextTokenCount": 12,
+        }
+
+        return {
+            "body": BytesIO(
+                json.dumps(response).encode("utf-8")
+            )
+        }
+
+    client.invoke_model.side_effect = invoke_model
+
+    return client
+
+
+@pytest.fixture
+def provider(settings, mock_client):
+    """Create a provider without contacting AWS."""
+
+    return BedrockEmbeddingProvider(
+        settings=settings,
+        client=mock_client,
+    )
+
+
+def set_response(mock_client, response):
+    """Configure a synthetic Bedrock response."""
+
+    mock_client.invoke_model.side_effect = None
+
+    mock_client.invoke_model.return_value = {
+        "body": BytesIO(
+            json.dumps(response).encode("utf-8")
+        )
+    }
+
+
+# Provider initialization tests
+
+
+def test_provider_initialization(
+    provider,
+    settings,
+    mock_client,
+):
+    assert provider.settings == settings
+    assert provider.client is mock_client
+
+
+def test_provider_default_settings(mock_client):
+    with patch(
+        "src.embeddings.bedrock_provider.EmbeddingSettings"
+    ) as mock_settings:
+        provider = BedrockEmbeddingProvider(
+            client=mock_client,
+        )
+
+        mock_settings.assert_called_once_with()
+        assert provider.settings is mock_settings.return_value
+
+
+def test_aws_client_initialization(settings):
+    with patch("boto3.client") as mock_factory:
+        provider = BedrockEmbeddingProvider(
+            settings=settings,
+        )
+
+        mock_factory.assert_called_once()
+
+        args, kwargs = mock_factory.call_args
+
+        assert args[0] == "bedrock-runtime"
+        assert kwargs["config"].connect_timeout == 10
+        assert kwargs["config"].read_timeout == 60
+        assert provider.client is mock_factory.return_value
+
+
+def test_aws_client_initialization_failure(settings):
+    with patch(
+        "boto3.client",
+        side_effect=RuntimeError("Client initialization failed"),
+    ):
+        with pytest.raises(
+            EmbeddingProviderError,
+            match="Unable to initialize AWS Bedrock client",
+        ) as exc_info:
+            BedrockEmbeddingProvider(settings=settings)
+
+    assert isinstance(
+        exc_info.value.__cause__,
+        RuntimeError,
+    )
+
+
+# Single embedding tests
+
+
+def test_successful_embedding(provider):
+    request = EmbeddingRequest(
+        text="Artificial intelligence improves cancer detection."
+    )
+
+    result = provider.embed(request)
+
+    assert isinstance(result, EmbeddingResult)
+    assert result.vector.dimensions == 256
+    assert len(result.vector.values) == 256
+    assert result.vector.values == [0.0625] * 256
+    assert result.vector.provider == "aws_bedrock"
+    assert result.vector.model_id == (
+        "amazon.titan-embed-text-v2:0"
+    )
+    assert result.vector.normalized is True
+    assert result.input_type == "document"
+    assert result.input_token_count == 12
+    assert result.duration_ms >= 0
+
+
+def test_query_embedding(provider):
+    request = EmbeddingRequest(
+        text="How does AI improve cancer detection?",
+        input_type="query",
+    )
+
+    result = provider.embed(request)
+
+    assert result.input_type == "query"
+
+
+def test_embedding_request_payload(provider, mock_client):
+    request = EmbeddingRequest(
+        text="Scientific research",
+    )
+
+    provider.embed(request)
+
+    mock_client.invoke_model.assert_called_once()
+
+    kwargs = mock_client.invoke_model.call_args.kwargs
+
+    assert kwargs["modelId"] == (
+        "amazon.titan-embed-text-v2:0"
+    )
+    assert kwargs["contentType"] == "application/json"
+    assert kwargs["accept"] == "application/json"
+
+    payload = json.loads(kwargs["body"])
+
+    assert payload == {
+        "inputText": "Scientific research",
+        "dimensions": 256,
+        "normalize": True,
+    }
+
+
+def test_normalization_disabled(settings, mock_client):
+    settings = settings.model_copy(
+        update={"normalize": False}
+    )
+
+    provider = BedrockEmbeddingProvider(
+        settings=settings,
+        client=mock_client,
+    )
+
+    result = provider.embed(
+        EmbeddingRequest(text="Scientific research")
+    )
+
+    payload = json.loads(
+        mock_client.invoke_model.call_args.kwargs["body"]
+    )
+
+    assert payload["normalize"] is False
+    assert result.vector.normalized is False
+
+
+def test_missing_token_count(provider, mock_client):
+    set_response(
+        mock_client,
+        {"embedding": [0.0625] * 256},
+    )
+
+    result = provider.embed(
+        EmbeddingRequest(text="Scientific research")
+    )
+
+    assert result.input_token_count is None
+
+
+# Input validation tests
+
+
+def test_input_exceeds_character_limit(
+    provider,
+    mock_client,
+):
+    request = EmbeddingRequest(
+        text="A" * 1001,
+    )
+
+    with pytest.raises(EmbeddingInputSizeError):
+        provider.embed(request)
+
+    mock_client.invoke_model.assert_not_called()
+
+
+def test_input_at_character_limit(provider, mock_client):
+    request = EmbeddingRequest(
+        text="A" * 1000,
+    )
+
+    result = provider.embed(request)
+
+    assert isinstance(result, EmbeddingResult)
+    mock_client.invoke_model.assert_called_once()
+
+
+@pytest.mark.parametrize("text", ["", " ", "\n", "\t"])
+def test_defensive_empty_input_validation(
+    provider,
+    mock_client,
+    text,
+):
+    request = EmbeddingRequest.model_construct(
+        text=text,
+        input_type="document",
+        normalize=True,
+    )
+
+    with pytest.raises(EmbeddingInputError):
+        provider.embed(request)
+
+    mock_client.invoke_model.assert_not_called()
+
+
+# Invalid response tests
+
+
+def test_missing_embedding_field(provider, mock_client):
+    set_response(
+        mock_client,
+        {"inputTextTokenCount": 12},
+    )
+
+    with pytest.raises(EmbeddingResponseError):
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+
+@pytest.mark.parametrize(
+    "embedding",
+    [
+        None,
+        "invalid-vector",
+        123,
+        {"value": 0.1},
+    ],
+)
+def test_invalid_embedding_response_type(
+    provider,
+    mock_client,
+    embedding,
+):
+    set_response(
+        mock_client,
+        {"embedding": embedding},
+    )
+
+    with pytest.raises(EmbeddingResponseError):
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+
+@pytest.mark.parametrize(
+    "embedding",
+    [
+        [],
+        [0.1] * 128,
+        [0.1] * 512,
+        [0.0] * 256,
+        [float("nan")] + [0.1] * 255,
+        [float("inf")] + [0.1] * 255,
+        ["invalid"] * 256,
+    ],
+)
+def test_invalid_embedding_vectors(
+    provider,
+    mock_client,
+    embedding,
+):
+    set_response(
+        mock_client,
+        {"embedding": embedding},
+    )
+
+    with pytest.raises(EmbeddingResponseError):
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+
+def test_invalid_json_response(provider, mock_client):
+    mock_client.invoke_model.side_effect = None
+
+    mock_client.invoke_model.return_value = {
+        "body": BytesIO(b"invalid-json")
+    }
+
+    with pytest.raises(EmbeddingResponseError):
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+
+def test_missing_response_body(provider, mock_client):
+    mock_client.invoke_model.side_effect = None
+    mock_client.invoke_model.return_value = {}
+
+    with pytest.raises(EmbeddingResponseError):
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+
+def test_response_body_read_failure(
+    provider,
+    mock_client,
+):
+    body = MagicMock()
+
+    body.read.side_effect = RuntimeError(
+        "Unable to read response"
+    )
+
+    mock_client.invoke_model.side_effect = None
+    mock_client.invoke_model.return_value = {
+        "body": body,
+    }
+
+    with pytest.raises(EmbeddingResponseError) as exc_info:
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert isinstance(
+        exc_info.value.__cause__,
+        RuntimeError,
+    )
+
+
+# AWS error translation tests
+
+
+@pytest.mark.parametrize(
+    "error_code,expected_exception",
+    [
+        (
+            "AccessDeniedException",
+            EmbeddingAuthenticationError,
+        ),
+        (
+            "UnrecognizedClientException",
+            EmbeddingAuthenticationError,
+        ),
+        (
+            "InvalidSignatureException",
+            EmbeddingAuthenticationError,
+        ),
+        (
+            "ThrottlingException",
+            EmbeddingRateLimitError,
+        ),
+        (
+            "TooManyRequestsException",
+            EmbeddingRateLimitError,
+        ),
+        (
+            "ModelTimeoutException",
+            EmbeddingTimeoutError,
+        ),
+        (
+            "ServiceUnavailableException",
+            EmbeddingTimeoutError,
+        ),
+        (
+            "InternalServerException",
+            EmbeddingProviderError,
+        ),
+        (
+            "UnknownException",
+            EmbeddingProviderError,
+        ),
+    ],
+)
+def test_aws_error_translation(
+    provider,
+    mock_client,
+    error_code,
+    expected_exception,
+):
+    original_error = ClientError(
+        {
+            "Error": {
+                "Code": error_code,
+                "Message": "Simulated AWS failure",
+            }
+        },
+        "InvokeModel",
+    )
+
+    mock_client.invoke_model.side_effect = original_error
+
+    with pytest.raises(expected_exception) as exc_info:
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert type(exc_info.value) is expected_exception
+    assert exc_info.value.__cause__ is original_error
+
+
+def test_unexpected_provider_failure(
+    provider,
+    mock_client,
+):
+    original_error = RuntimeError(
+        "Unexpected provider failure"
+    )
+
+    mock_client.invoke_model.side_effect = original_error
+
+    with pytest.raises(EmbeddingProviderError) as exc_info:
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert exc_info.value.__cause__ is original_error
+
+
+# Batch processing tests
+
+
+def test_empty_embedding_batch(provider, mock_client):
+    assert provider.embed_batch([]) == []
+
+    mock_client.invoke_model.assert_not_called()
+
+
+def test_single_item_embedding_batch(
+    provider,
+    mock_client,
+):
+    results = provider.embed_batch(
+        [EmbeddingRequest(text="Scientific research")]
+    )
+
+    assert len(results) == 1
+    assert mock_client.invoke_model.call_count == 1
+
+
+def test_multiple_embedding_batches(
+    provider,
+    mock_client,
+):
+    requests = [
+        EmbeddingRequest(text=f"Scientific paper {index}")
+        for index in range(5)
+    ]
+
+    results = provider.embed_batch(requests)
+
+    assert len(results) == 5
+    assert mock_client.invoke_model.call_count == 5
+
+    assert all(
+        isinstance(result, EmbeddingResult)
+        for result in results
+    )
+
+
+def test_batch_preserves_input_order(
+    provider,
+    mock_client,
+):
+    texts = [
+        "First scientific paper",
+        "Second scientific paper",
+        "Third scientific paper",
+    ]
+
+    requests = [
+        EmbeddingRequest(text=text)
+        for text in texts
+    ]
+
+    provider.embed_batch(requests)
+
+    submitted_texts = [
+        json.loads(call.kwargs["body"])["inputText"]
+        for call in mock_client.invoke_model.call_args_list
+    ]
+
+    assert submitted_texts == texts
+
+
+def test_batch_preserves_input_types(provider):
+    requests = [
+        EmbeddingRequest(
+            text="Scientific paper",
+            input_type="document",
+        ),
+        EmbeddingRequest(
+            text="Scientific question",
+            input_type="query",
+        ),
+    ]
+
+    results = provider.embed_batch(requests)
+
+    assert results[0].input_type == "document"
+    assert results[1].input_type == "query"
+
+
+def test_batch_stops_after_failure(
+    provider,
+    mock_client,
+):
+    mock_client.invoke_model.side_effect = RuntimeError(
+        "Provider unavailable"
+    )
+
+    requests = [
+        EmbeddingRequest(text="First paper"),
+        EmbeddingRequest(text="Second paper"),
+    ]
+
+    with pytest.raises(EmbeddingProviderError):
+        provider.embed_batch(requests)
+
+    assert mock_client.invoke_model.call_count == 1
+
+
+# Health check and resource cleanup tests
+
+
+def test_provider_health_check(provider):
+    assert provider.health_check() is True
+
+
+def test_provider_without_initialized_client(provider):
+    provider.client = None
+
+    assert provider.health_check() is False
+
+
+def test_provider_close(provider, mock_client):
+    provider.close()
+
+    mock_client.close.assert_called_once_with()
+
+
+def test_provider_without_close_method(settings):
+    provider = BedrockEmbeddingProvider(
+        settings=settings,
+        client=object(),
+    )
+
+    assert provider.close() is None
+
+
+def test_provider_with_non_callable_close(
+    provider,
+    mock_client,
+):
+    mock_client.close = None
+
+    assert provider.close() is None
