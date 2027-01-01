@@ -1131,3 +1131,123 @@ def test_provider_recovers_after_network_failure(
     assert result.vector.dimensions == provider.settings.dimensions
     assert provider.health_check() is True
     assert mock_client.invoke_model.call_count == 2
+
+# Token count validation regression tests
+
+
+@pytest.mark.parametrize(
+    "token_count",
+    [
+        0,
+        1,
+        125,
+        8192,
+        None,
+    ],
+)
+def test_valid_input_token_counts(
+    provider,
+    mock_client,
+    token_count,
+):
+    """Verify valid token count metadata is accepted."""
+
+    set_response(
+        mock_client,
+        {
+            "embedding": [0.0625] * 256,
+            "inputTextTokenCount": token_count,
+        },
+    )
+
+    result = provider.embed(
+        EmbeddingRequest(text="Scientific research")
+    )
+
+    assert result.input_token_count == token_count
+
+    if token_count is not None:
+        assert type(result.input_token_count) is int
+
+
+@pytest.mark.parametrize(
+    "token_count",
+    [
+        -1,
+        -100,
+        "125",
+        "",
+        12.5,
+        125.0,
+        True,
+        False,
+        [],
+        [125],
+        {},
+        {"count": 125},
+    ],
+)
+def test_invalid_input_token_counts(
+    provider,
+    mock_client,
+    token_count,
+):
+    """Verify malformed token count metadata is rejected."""
+
+    set_response(
+        mock_client,
+        {
+            "embedding": [0.0625] * 256,
+            "inputTextTokenCount": token_count,
+        },
+    )
+
+    with pytest.raises(
+        EmbeddingResponseError,
+        match="invalid input token count",
+    ) as exc_info:
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert (
+        exc_info.value.error_code
+        == "EMBEDDING_RESPONSE_ERROR"
+    )
+
+
+def test_provider_recovers_after_invalid_token_count(
+    provider,
+    mock_client,
+):
+    """Verify malformed metadata does not corrupt the provider."""
+
+    set_response(
+        mock_client,
+        {
+            "embedding": [0.0625] * 256,
+            "inputTextTokenCount": -10,
+        },
+    )
+
+    with pytest.raises(EmbeddingResponseError):
+        provider.embed(
+            EmbeddingRequest(text="First scientific paper")
+        )
+
+    set_response(
+        mock_client,
+        {
+            "embedding": [0.0625] * 256,
+            "inputTextTokenCount": 150,
+        },
+    )
+
+    result = provider.embed(
+        EmbeddingRequest(text="Second scientific paper")
+    )
+
+    assert result.input_token_count == 150
+    assert result.vector.dimensions == 256
+    assert mock_client.invoke_model.call_count == 2
+    assert provider.health_check() is True
