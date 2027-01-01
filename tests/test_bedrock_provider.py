@@ -83,7 +83,7 @@ def provider(settings, mock_client):
 
 
 def set_response(mock_client, response):
-    """Configure a synthetic Bedrock response."""
+    """Configure a fresh synthetic Bedrock response."""
 
     mock_client.invoke_model.side_effect = None
 
