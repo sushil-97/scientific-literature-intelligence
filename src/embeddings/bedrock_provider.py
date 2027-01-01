@@ -93,10 +93,16 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
                 "Embedding input must not be empty"
             )
 
+        normalize = (
+            self.settings.normalize
+            if request.normalize is None
+            else request.normalize
+        )
+
         payload = {
             "inputText": text,
             "dimensions": self.settings.dimensions,
-            "normalize": self.settings.normalize,
+            "normalize": normalize,
         }
 
         logger.info(
