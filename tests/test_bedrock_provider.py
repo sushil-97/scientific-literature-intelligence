@@ -112,19 +112,111 @@ def test_provider_default_settings(mock_client):
 
 
 def test_aws_client_initialization(settings):
-    with patch("boto3.client") as mock_factory:
-        provider = BedrockEmbeddingProvider(
-            settings=settings,
-        )
+    """Verify AWS session and Bedrock client configuration."""
 
-        mock_factory.assert_called_once()
+    from types import SimpleNamespace
 
-        args, kwargs = mock_factory.call_args
+    aws_settings = SimpleNamespace(
+        aws_region="ap-south-1",
+        aws_profile=None,
+    )
 
-        assert args[0] == "bedrock-runtime"
-        assert kwargs["config"].connect_timeout == 10
-        assert kwargs["config"].read_timeout == 60
-        assert provider.client is mock_factory.return_value
+    with patch(
+        "src.embeddings.bedrock_provider.get_settings",
+        return_value=aws_settings,
+    ):
+        with patch("boto3.Session") as mock_session_factory:
+            provider = BedrockEmbeddingProvider(
+                settings=settings,
+            )
+
+    mock_session_factory.assert_called_once_with(
+        profile_name=None,
+        region_name="ap-south-1",
+    )
+
+    mock_session_factory.return_value.client.assert_called_once()
+
+    args, kwargs = (
+        mock_session_factory.return_value.client.call_args
+    )
+
+    assert args[0] == "bedrock-runtime"
+    assert kwargs["config"].connect_timeout == 10
+    assert kwargs["config"].read_timeout == 60
+
+    assert provider.client is (
+        mock_session_factory.return_value.client.return_value
+    )
+
+
+def test_aws_named_profile_selection(settings):
+    """Verify named AWS profile selection."""
+
+    from types import SimpleNamespace
+
+    aws_settings = SimpleNamespace(
+        aws_region="ap-south-1",
+        aws_profile="scientific-research",
+    )
+
+    with patch(
+        "src.embeddings.bedrock_provider.get_settings",
+        return_value=aws_settings,
+    ):
+        with patch("boto3.Session") as mock_session_factory:
+            BedrockEmbeddingProvider(settings=settings)
+
+    mock_session_factory.assert_called_once_with(
+        profile_name="scientific-research",
+        region_name="ap-south-1",
+    )
+
+
+def test_aws_custom_region_selection(settings):
+    """Verify custom AWS region selection."""
+
+    from types import SimpleNamespace
+
+    aws_settings = SimpleNamespace(
+        aws_region="us-east-1",
+        aws_profile=None,
+    )
+
+    with patch(
+        "src.embeddings.bedrock_provider.get_settings",
+        return_value=aws_settings,
+    ):
+        with patch("boto3.Session") as mock_session_factory:
+            BedrockEmbeddingProvider(settings=settings)
+
+    mock_session_factory.assert_called_once_with(
+        profile_name=None,
+        region_name="us-east-1",
+    )
+
+
+def test_aws_default_credentials_selection(settings):
+    """Verify that no named profile is forced."""
+
+    from types import SimpleNamespace
+
+    aws_settings = SimpleNamespace(
+        aws_region="ap-south-1",
+        aws_profile=None,
+    )
+
+    with patch(
+        "src.embeddings.bedrock_provider.get_settings",
+        return_value=aws_settings,
+    ):
+        with patch("boto3.Session") as mock_session_factory:
+            BedrockEmbeddingProvider(settings=settings)
+
+    _, kwargs = mock_session_factory.call_args
+
+    assert kwargs["profile_name"] is None
+
 
 
 def test_aws_client_initialization_failure(settings):
