@@ -194,8 +194,6 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
                 "AWS Bedrock returned an invalid embedding response"
             ) from exc
 
-
-
         duration_ms = round(
             (perf_counter() - start_time) * 1000,
             2,
