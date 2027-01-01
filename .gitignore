@@ -221,3 +221,51 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ==========================================
+# SLIS - Project-specific exclusions
+# ==========================================
+
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+.aws/
+credentials.json
+secrets.json
+*.pem
+*.key
+
+# Scientific documents and generated data
+/data/raw/*
+!/data/raw/.gitkeep
+/data/processed/*
+!/data/processed/.gitkeep
+
+# Vector indexes and local databases
+/vector_store/
+/indexes/
+*.db
+*.sqlite
+*.sqlite3
+*.faiss
+
+# Application logs
+/logs/
+*.log
+
+# Evaluation outputs
+/evaluation_outputs/
+
+# Local application configuration
+.streamlit/secrets.toml
+
+# Development tools
+.vscode/
+.idea/
+.ruff_cache/
+.pytest_cache/
+
+# Operating system files
+.DS_Store
+Thumbs.db
