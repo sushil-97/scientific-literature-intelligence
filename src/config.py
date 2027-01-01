@@ -34,8 +34,8 @@ class Settings(BaseSettings):
     aws_profile: str | None = None
 
     # Amazon Bedrock
+    # Amazon Bedrock
     bedrock_llm_model_id: str | None = None
-    bedrock_embedding_model_id: str | None = None
 
     # Amazon S3
     s3_bucket_name: str | None = None
