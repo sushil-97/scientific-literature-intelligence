@@ -11,6 +11,7 @@ from src.embeddings.bedrock_provider import BedrockEmbeddingProvider
 from src.embeddings.config import EmbeddingSettings
 from src.embeddings.exceptions import (
     EmbeddingAuthenticationError,
+    EmbeddingDimensionError,
     EmbeddingInputError,
     EmbeddingInputSizeError,
     EmbeddingProviderError,
@@ -629,3 +630,101 @@ def test_provider_with_non_callable_close(
     mock_client.close = None
 
     assert provider.close() is None
+
+# Dimension validation regression tests
+
+
+@pytest.mark.parametrize(
+    "received_dimensions",
+    [0, 128, 255, 257, 512, 1024],
+)
+def test_embedding_dimension_mismatch(
+    provider,
+    mock_client,
+    received_dimensions,
+):
+    """Reject vectors with incorrect dimensions."""
+
+    set_response(
+        mock_client,
+        {
+            "embedding": [0.1] * received_dimensions,
+            "inputTextTokenCount": 12,
+        },
+    )
+
+    with pytest.raises(EmbeddingDimensionError) as exc_info:
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert type(exc_info.value) is EmbeddingDimensionError
+    assert "expected 256" in str(exc_info.value)
+    assert f"received {received_dimensions}" in str(
+        exc_info.value
+    )
+
+    assert exc_info.value.error_code == (
+        "EMBEDDING_DIMENSION_ERROR"
+    )
+
+
+@pytest.mark.parametrize("dimensions", [256, 512, 1024])
+def test_supported_embedding_dimensions(
+    settings,
+    mock_client,
+    dimensions,
+):
+    """Accept vectors matching supported configured dimensions."""
+
+    settings = settings.model_copy(
+        update={"dimensions": dimensions}
+    )
+
+    provider = BedrockEmbeddingProvider(
+        settings=settings,
+        client=mock_client,
+    )
+
+    set_response(
+        mock_client,
+        {
+            "embedding": [1.0 / dimensions**0.5] * dimensions,
+            "inputTextTokenCount": 12,
+        },
+    )
+
+    result = provider.embed(
+        EmbeddingRequest(text="Scientific research")
+    )
+
+    assert result.vector.dimensions == dimensions
+    assert len(result.vector.values) == dimensions
+
+    payload = json.loads(
+        mock_client.invoke_model.call_args.kwargs["body"]
+    )
+
+    assert payload["dimensions"] == dimensions
+
+
+def test_dimension_error_remains_response_error(
+    provider,
+    mock_client,
+):
+    """Preserve compatibility with parent exception handling."""
+
+    set_response(
+        mock_client,
+        {"embedding": [0.1] * 128},
+    )
+
+    with pytest.raises(EmbeddingResponseError) as exc_info:
+        provider.embed(
+            EmbeddingRequest(text="Scientific research")
+        )
+
+    assert isinstance(
+        exc_info.value,
+        EmbeddingDimensionError,
+    )
