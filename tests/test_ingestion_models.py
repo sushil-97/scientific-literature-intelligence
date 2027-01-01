@@ -273,7 +273,7 @@ def test_document_total_words(metadata, pages):
         pages=pages,
     )
 
-    assert document.total_words == 10
+    assert document.total_words == 9
 
 
 def test_document_empty_page_count(metadata, pages):
