@@ -5,6 +5,13 @@ from time import perf_counter
 from typing import Any
 
 from botocore.config import Config
+from botocore.exceptions import (
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    NoCredentialsError,
+    PartialCredentialsError,
+    ReadTimeoutError,
+)
 
 from src.config import get_settings
 from src.embeddings.base import BaseEmbeddingProvider
@@ -17,6 +24,7 @@ from src.embeddings.exceptions import (
     EmbeddingProviderError,
     EmbeddingResponseError,
     EmbeddingTimeoutError,
+    EmbeddingRateLimitError,
 )
 from src.embeddings.models import (
     EmbeddingRequest,
@@ -219,6 +227,27 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
     def _raise_provider_exception(exc: Exception) -> None:
         """Translate AWS SDK failures into domain-specific exceptions."""
 
+        if isinstance(
+            exc,
+            (NoCredentialsError, PartialCredentialsError),
+        ):
+            raise EmbeddingAuthenticationError(
+                "AWS credentials are missing or incomplete"
+            ) from exc
+
+        if isinstance(
+            exc,
+            (ConnectTimeoutError, ReadTimeoutError),
+        ):
+            raise EmbeddingTimeoutError(
+                "AWS Bedrock network request timed out"
+            ) from exc
+
+        if isinstance(exc, EndpointConnectionError):
+            raise EmbeddingProviderError(
+                "Unable to connect to the AWS Bedrock endpoint"
+            ) from exc
+
         error_response = getattr(exc, "response", {})
         error_details = error_response.get("Error", {})
 
@@ -228,6 +257,9 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
             "AccessDeniedException",
             "UnrecognizedClientException",
             "InvalidSignatureException",
+            "ExpiredTokenException",
+            "ExpiredToken",
+            "InvalidClientTokenId",
         }:
             raise EmbeddingAuthenticationError(
                 "AWS Bedrock authentication or authorization failed"
@@ -237,8 +269,6 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
             "ThrottlingException",
             "TooManyRequestsException",
         }:
-            from src.embeddings.exceptions import EmbeddingRateLimitError
-
             raise EmbeddingRateLimitError(
                 "AWS Bedrock request was throttled"
             ) from exc
@@ -249,6 +279,11 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
         }:
             raise EmbeddingTimeoutError(
                 "AWS Bedrock service timed out or is unavailable"
+            ) from exc
+
+        if error_code == "ValidationException":
+            raise EmbeddingInputError(
+                "AWS Bedrock rejected the embedding request"
             ) from exc
 
         raise EmbeddingProviderError(
