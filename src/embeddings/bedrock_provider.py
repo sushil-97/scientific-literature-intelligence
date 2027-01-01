@@ -117,6 +117,13 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
             if not isinstance(embedding_values, list):
                 raise ValueError("Embedding must be a list")
 
+            if len(embedding_values) != self.settings.dimensions:
+                raise EmbeddingDimensionError(
+                    "Generated embedding dimensions do not match "
+                    f"configuration: expected {self.settings.dimensions}, "
+                    f"received {len(embedding_values)}"
+                )
+
             vector = EmbeddingVector(
                 values=embedding_values,
                 dimensions=self.settings.dimensions,
@@ -125,15 +132,14 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
                 normalized=self.settings.normalize,
             )
 
+        except EmbeddingDimensionError:
+            raise
+
         except Exception as exc:
             raise EmbeddingResponseError(
                 "AWS Bedrock returned an invalid embedding response"
             ) from exc
 
-        if vector.dimensions != self.settings.dimensions:
-            raise EmbeddingDimensionError(
-                "Generated embedding dimensions do not match configuration"
-            )
 
         duration_ms = round(
             (perf_counter() - start_time) * 1000,
