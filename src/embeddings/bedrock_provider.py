@@ -144,7 +144,7 @@ class BedrockEmbeddingProvider(BaseEmbeddingProvider):
                 dimensions=self.settings.dimensions,
                 model_id=self.settings.model_id,
                 provider="aws_bedrock",
-                normalized=self.settings.normalize,
+                normalized=normalize,
             )
 
         except EmbeddingDimensionError:
