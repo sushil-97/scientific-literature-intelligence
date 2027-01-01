@@ -1,0 +1,235 @@
+"""Amazon Bedrock embedding provider using Amazon Titan."""
+
+import json
+from time import perf_counter
+from typing import Any
+
+from botocore.config import Config
+
+from src.embeddings.base import BaseEmbeddingProvider
+from src.embeddings.config import EmbeddingSettings
+from src.embeddings.exceptions import (
+    EmbeddingAuthenticationError,
+    EmbeddingDimensionError,
+    EmbeddingInputError,
+    EmbeddingInputSizeError,
+    EmbeddingProviderError,
+    EmbeddingResponseError,
+    EmbeddingTimeoutError,
+)
+from src.embeddings.models import (
+    EmbeddingRequest,
+    EmbeddingResult,
+    EmbeddingVector,
+)
+from src.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+class BedrockEmbeddingProvider(BaseEmbeddingProvider):
+    """Generate scientific text embeddings through AWS Bedrock."""
+
+    def __init__(
+        self,
+        settings: EmbeddingSettings | None = None,
+        client: Any | None = None,
+    ) -> None:
+        self.settings = settings or EmbeddingSettings()
+
+        if client is None:
+            try:
+                import boto3
+
+                self.client = boto3.client(
+                    "bedrock-runtime",
+                    config=Config(
+                        connect_timeout=(
+                            self.settings.connect_timeout_seconds
+                        ),
+                        read_timeout=(
+                            self.settings.read_timeout_seconds
+                        ),
+                        retries={
+                            "max_attempts": 1,
+                            "mode": "standard",
+                        },
+                    ),
+                )
+
+            except Exception as exc:
+                raise EmbeddingProviderError(
+                    "Unable to initialize AWS Bedrock client"
+                ) from exc
+        else:
+            self.client = client
+
+    def embed(
+        self,
+        request: EmbeddingRequest,
+    ) -> EmbeddingResult:
+        """Generate one embedding through Amazon Titan."""
+
+        start_time = perf_counter()
+
+        text = request.text
+
+        if len(text) > self.settings.max_input_characters:
+            raise EmbeddingInputSizeError(
+                "Embedding input exceeds the configured character limit"
+            )
+
+        if not text.strip():
+            raise EmbeddingInputError(
+                "Embedding input must not be empty"
+            )
+
+        payload = {
+            "inputText": text,
+            "dimensions": self.settings.dimensions,
+            "normalize": self.settings.normalize,
+        }
+
+        logger.info(
+            "bedrock_embedding_started",
+            model_id=self.settings.model_id,
+            input_type=request.input_type,
+            input_characters=len(text),
+        )
+
+        try:
+            response = self.client.invoke_model(
+                modelId=self.settings.model_id,
+                body=json.dumps(payload),
+                contentType="application/json",
+                accept="application/json",
+            )
+
+        except Exception as exc:
+            self._raise_provider_exception(exc)
+
+        try:
+            response_body = response["body"].read()
+            response_data = json.loads(response_body)
+
+            embedding_values = response_data["embedding"]
+
+            if not isinstance(embedding_values, list):
+                raise ValueError("Embedding must be a list")
+
+            vector = EmbeddingVector(
+                values=embedding_values,
+                dimensions=self.settings.dimensions,
+                model_id=self.settings.model_id,
+                provider="aws_bedrock",
+                normalized=self.settings.normalize,
+            )
+
+        except Exception as exc:
+            raise EmbeddingResponseError(
+                "AWS Bedrock returned an invalid embedding response"
+            ) from exc
+
+        if vector.dimensions != self.settings.dimensions:
+            raise EmbeddingDimensionError(
+                "Generated embedding dimensions do not match configuration"
+            )
+
+        duration_ms = round(
+            (perf_counter() - start_time) * 1000,
+            2,
+        )
+
+        input_token_count = response_data.get("inputTextTokenCount")
+
+        result = EmbeddingResult(
+            vector=vector,
+            input_type=request.input_type,
+            input_token_count=input_token_count,
+            duration_ms=duration_ms,
+        )
+
+        logger.info(
+            "bedrock_embedding_completed",
+            model_id=self.settings.model_id,
+            dimensions=vector.dimensions,
+            input_token_count=input_token_count,
+            duration_ms=duration_ms,
+        )
+
+        return result
+
+    def embed_batch(
+        self,
+        requests: list[EmbeddingRequest],
+    ) -> list[EmbeddingResult]:
+        """Generate embeddings for multiple text inputs."""
+
+        results: list[EmbeddingResult] = []
+
+        for start in range(
+            0,
+            len(requests),
+            self.settings.batch_size,
+        ):
+            batch = requests[
+                start:start + self.settings.batch_size
+            ]
+
+            for request in batch:
+                results.append(self.embed(request))
+
+        return results
+
+    def health_check(self) -> bool:
+        """Check whether the Bedrock client is initialized."""
+
+        return self.client is not None
+
+    def close(self) -> None:
+        """Release the underlying AWS client."""
+
+        close_method = getattr(self.client, "close", None)
+
+        if callable(close_method):
+            close_method()
+
+    @staticmethod
+    def _raise_provider_exception(exc: Exception) -> None:
+        """Translate AWS SDK failures into domain-specific exceptions."""
+
+        error_response = getattr(exc, "response", {})
+        error_details = error_response.get("Error", {})
+
+        error_code = error_details.get("Code", "")
+
+        if error_code in {
+            "AccessDeniedException",
+            "UnrecognizedClientException",
+            "InvalidSignatureException",
+        }:
+            raise EmbeddingAuthenticationError(
+                "AWS Bedrock authentication or authorization failed"
+            ) from exc
+
+        if error_code in {
+            "ThrottlingException",
+            "TooManyRequestsException",
+        }:
+            from src.embeddings.exceptions import EmbeddingRateLimitError
+
+            raise EmbeddingRateLimitError(
+                "AWS Bedrock request was throttled"
+            ) from exc
+
+        if error_code in {
+            "ModelTimeoutException",
+            "ServiceUnavailableException",
+        }:
+            raise EmbeddingTimeoutError(
+                "AWS Bedrock service timed out or is unavailable"
+            ) from exc
+
+        raise EmbeddingProviderError(
+            "AWS Bedrock embedding request failed"
+        ) from exc
