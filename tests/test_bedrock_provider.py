@@ -820,3 +820,151 @@ def test_dimension_error_remains_response_error(
         exc_info.value,
         EmbeddingDimensionError,
     )
+
+# Normalization consistency regression tests
+
+
+@pytest.mark.parametrize(
+    "provider_default,request_preference,expected",
+    [
+        (True, None, True),
+        (False, None, False),
+        (True, True, True),
+        (True, False, False),
+        (False, True, True),
+        (False, False, False),
+    ],
+)
+def test_normalization_configuration_precedence(
+    settings,
+    mock_client,
+    provider_default,
+    request_preference,
+    expected,
+):
+    """Verify request preferences override provider defaults."""
+
+    settings = settings.model_copy(
+        update={"normalize": provider_default}
+    )
+
+    provider = BedrockEmbeddingProvider(
+        settings=settings,
+        client=mock_client,
+    )
+
+    request = EmbeddingRequest(
+        text="Scientific research",
+        normalize=request_preference,
+    )
+
+    result = provider.embed(request)
+
+    payload = json.loads(
+        mock_client.invoke_model.call_args.kwargs["body"]
+    )
+
+    assert payload["normalize"] is expected
+    assert result.vector.normalized is expected
+    assert provider.settings.normalize is provider_default
+
+
+def test_default_request_inherits_normalization(
+    provider,
+    mock_client,
+):
+    """Verify omitted normalization inherits provider settings."""
+
+    request = EmbeddingRequest(
+        text="Scientific research"
+    )
+
+    assert request.normalize is None
+
+    result = provider.embed(request)
+
+    payload = json.loads(
+        mock_client.invoke_model.call_args.kwargs["body"]
+    )
+
+    assert payload["normalize"] is provider.settings.normalize
+    assert result.vector.normalized is provider.settings.normalize
+
+
+def test_batch_normalization_preferences(
+    provider,
+    mock_client,
+):
+    """Verify independent normalization preferences in a batch."""
+
+    requests = [
+        EmbeddingRequest(
+            text="First scientific paper",
+            normalize=True,
+        ),
+        EmbeddingRequest(
+            text="Second scientific paper",
+            normalize=False,
+        ),
+        EmbeddingRequest(
+            text="Scientific research question",
+            input_type="query",
+        ),
+    ]
+
+    results = provider.embed_batch(requests)
+
+    payloads = [
+        json.loads(call.kwargs["body"])
+        for call in mock_client.invoke_model.call_args_list
+    ]
+
+    expected = [
+        True,
+        False,
+        provider.settings.normalize,
+    ]
+
+    assert len(results) == 3
+
+    assert [
+        payload["normalize"]
+        for payload in payloads
+    ] == expected
+
+    assert [
+        result.vector.normalized
+        for result in results
+    ] == expected
+
+
+def test_normalization_override_does_not_modify_defaults(
+    provider,
+    mock_client,
+):
+    """Prevent one request from affecting subsequent requests."""
+
+    first_result = provider.embed(
+        EmbeddingRequest(
+            text="First scientific paper",
+            normalize=False,
+        )
+    )
+
+    second_result = provider.embed(
+        EmbeddingRequest(
+            text="Second scientific paper",
+        )
+    )
+
+    assert first_result.vector.normalized is False
+    assert second_result.vector.normalized is True
+    assert provider.settings.normalize is True
+
+    payloads = [
+        json.loads(call.kwargs["body"])
+        for call in mock_client.invoke_model.call_args_list
+    ]
+
+    assert payloads[0]["normalize"] is False
+    assert payloads[1]["normalize"] is True
